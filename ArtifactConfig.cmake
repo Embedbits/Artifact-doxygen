@@ -36,25 +36,53 @@ function(doxygen_ArtifactInit ARTIFACT_BIN_PATH_ARG)
     # Include the default Doxygen settings from the specified CMake file
     include("${DOXYGEN_CURRENT_LIST_DIR}/CMakeDoxygenDefaults.cmake")
 
-    # Check if the host system is Windows
+    # Locate the doxygen executable inside the artifact bin folder. The archive
+    # layout can differ between OS packages, so search recursively instead of
+    # assuming the binary sits directly in ARTIFACT_BIN_PATH_ARG.
     if(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Windows")
-    
-        # Update the PATH environment variable to include Doxygen and Graphviz directories
-        set(ENV{PATH} "${ARTIFACT_BIN_PATH_ARG};$ENV{PATH}")
-        
+        file(GLOB_RECURSE DOXYGEN_FOUND_FILES "${ARTIFACT_BIN_PATH_ARG}/*doxygen.exe")
     else()
-    
-        # Update the PATH environment variable to include Doxygen and Graphviz directories
-        set(ENV{PATH} "${ARTIFACT_BIN_PATH_ARG}:$ENV{PATH}")
-    
+        file(GLOB_RECURSE DOXYGEN_FOUND_FILES "${ARTIFACT_BIN_PATH_ARG}/*doxygen")
     endif()
-    
+
+    set(DOXYGEN_BIN_DIR "")
+    set(DOXYGEN_BIN_PATH "")
+
+    foreach(FOUND_FILE IN LISTS DOXYGEN_FOUND_FILES)
+        if(NOT IS_DIRECTORY "${FOUND_FILE}")
+            get_filename_component(FOUND_FILE_NAME "${FOUND_FILE}" NAME)
+            if(FOUND_FILE_NAME STREQUAL "doxygen" OR FOUND_FILE_NAME STREQUAL "doxygen.exe")
+                set(DOXYGEN_BIN_PATH "${FOUND_FILE}")
+                get_filename_component(DOXYGEN_BIN_DIR "${FOUND_FILE}" DIRECTORY)
+                break()
+            endif()
+        endif()
+    endforeach()
+
+    if(NOT DOXYGEN_BIN_PATH)
+        message(FATAL_ERROR "Doxygen executable not found in ${ARTIFACT_BIN_PATH_ARG}")
+    endif()
+
+    message(STATUS "Doxygen executable found: ${DOXYGEN_BIN_PATH}")
+
+    # Update the PATH environment variable to include the folder actually
+    # containing the binary (not necessarily ARTIFACT_BIN_PATH_ARG itself)
+    if(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Windows")
+        set(ENV{PATH} "${DOXYGEN_BIN_DIR};$ENV{PATH}")
+    else()
+        set(ENV{PATH} "${DOXYGEN_BIN_DIR}:$ENV{PATH}")
+    endif()
 
     if(NOT CMAKE_SCRIPT_MODE_FILE)
         # Remove previous definition to avoid warning messages
         remove_definitions(-DDOXYGEN_STATE=OFF)
         add_definitions(-DDOXYGEN_STATE=ON)
-    
+
+        # Point find_package directly at the resolved binary instead of relying
+        # purely on a PATH search, and FORCE it so a stale NOTFOUND cached from
+        # an earlier failed configure doesn't block it.
+        set(DOXYGEN_EXECUTABLE "${DOXYGEN_BIN_PATH}" CACHE FILEPATH "Doxygen executable" FORCE)
+
         ## Set Doxygen Documentation
         # Find the Doxygen package, which is required    
         find_package(Doxygen REQUIRED)
