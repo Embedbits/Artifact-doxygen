@@ -1,4 +1,3 @@
-set(DOXYGEN_CURRENT_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 #------------------------------------------------------------------------------#
 # Returns artifact version.
 #
@@ -33,8 +32,9 @@ endfunction()
 #------------------------------------------------------------------------------#
 function(doxygen_ArtifactInit ARTIFACT_BIN_PATH_ARG)
 
-    # Include the default Doxygen settings from the specified CMake file
-    include("${DOXYGEN_CURRENT_LIST_DIR}/CMakeDoxygenDefaults.cmake")
+    # NOTE: Function (and inclusion of this file by artifacts handler) has its
+    # own variable scope - only PATH, cache and directory properties survive.
+    # Everything else needed for generation is resolved in Doxygen_Generate().
 
     # Locate the doxygen executable inside the artifact bin folder. The archive
     # layout can differ between OS packages, so search recursively instead of
@@ -83,28 +83,6 @@ function(doxygen_ArtifactInit ARTIFACT_BIN_PATH_ARG)
         # an earlier failed configure doesn't block it.
         set(DOXYGEN_EXECUTABLE "${DOXYGEN_BIN_PATH}" CACHE FILEPATH "Doxygen executable" FORCE)
 
-        ## Set Doxygen Documentation
-        # Find the Doxygen package, which is required    
-        find_package(Doxygen REQUIRED)
-        
-        # Set output directories and configuration for Doxygen
-        set(DOXYGEN_INPUT_DIR       "") # Documentation generator input directories
-        set(DOXYGEN_OUTPUT_DIR      "${CMAKE_BINARY_DIR}/Doxygen") # Documentation target folder
-        set(DOXYGEN_CONFIG_FILE     "${CMAKE_BINARY_DIR}/Doxyfile") # Configuration doxyfile path
-        set(DOXYGEN_EXCLUDE         "") # Documentation generator ignore folders
-        set(DOXYGEN_TEMPLATE_CONFIG "${DOXYGEN_CURRENT_LIST_DIR}/Doxyfile.in") # Documentation template path
-        
-        if(NOT DEFINED MAINPAGE_MDFILE_PATH)
-            
-            set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${CMAKE_SOURCE_DIR}/README.md")
-            set(DOXYGEN_INPUT_DIR "${DOXYGEN_INPUT_DIR} ${CMAKE_SOURCE_DIR}/README.md")
-            
-        else()
-        
-            set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${MAINPAGE_MDFILE_PATH}")
-            set(DOXYGEN_INPUT_DIR "${DOXYGEN_INPUT_DIR} ${MAINPAGE_MDFILE_PATH}")
-            
-        endif()
     else()
         set(DOXYGEN_STATE ON)
     endif()    
@@ -113,23 +91,74 @@ endfunction()
 
 #------------------------------------------------------------------------------#
 # Starts doxygen generation.
+#
+# Generates Doxyfile from all paths registered by Doxygen_AddPath() /
+# Doxygen_AddIgnorePath() and creates target "Doxygen". Any DOXYGEN_<TAG>
+# variable defined by caller before the call overrides the default value
+# (e.g. DOXYGEN_PROJECT_NAME). Main page is MAINPAGE_MDFILE_PATH if defined,
+# otherwise ${CMAKE_SOURCE_DIR}/README.md (if exists). Graphviz diagrams are
+# enabled if dot is available (graphviz artifact).
 #------------------------------------------------------------------------------#
 function(Doxygen_Generate)
 
+    # DOXYGEN_EXECUTABLE is cached by artifact initialization, dot is optional
+    find_package(Doxygen OPTIONAL_COMPONENTS dot)
+
     # Check if Doxygen is found
     if(DOXYGEN_FOUND)
-    
+
+        # Enable diagrams if Graphviz dot is available and executable
+        if(TARGET Doxygen::dot AND NOT DEFINED DOXYGEN_HAVE_DOT)
+            get_target_property(DOXYGEN_DOT_BIN Doxygen::dot IMPORTED_LOCATION)
+
+            execute_process(COMMAND "${DOXYGEN_DOT_BIN}" -V
+                            RESULT_VARIABLE DOXYGEN_DOT_RESULT
+                            OUTPUT_QUIET
+                            ERROR_QUIET)
+
+            if(DOXYGEN_DOT_RESULT EQUAL 0)
+                get_filename_component(DOXYGEN_DOT_PATH "${DOXYGEN_DOT_BIN}" DIRECTORY)
+                set(DOXYGEN_HAVE_DOT YES)
+            else()
+                message(WARNING "Graphviz dot ${DOXYGEN_DOT_BIN} can not be executed (${DOXYGEN_DOT_RESULT}) - documentation is generated without diagrams.")
+            endif()
+        endif()
+
+        # Default Doxygen settings (only values not defined by caller are set)
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CMakeDoxygenDefaults.cmake")
+
+        # Output directories and configuration for Doxygen
+        if(NOT DEFINED DOXYGEN_OUTPUT_DIR)
+            set(DOXYGEN_OUTPUT_DIR "${CMAKE_BINARY_DIR}/Doxygen") # Documentation target folder
+        endif()
+        set(DOXYGEN_CONFIG_FILE     "${CMAKE_BINARY_DIR}/Doxyfile") # Configuration doxyfile path
+        set(DOXYGEN_TEMPLATE_CONFIG "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Doxyfile.in") # Documentation template path
+
         # Get the input and exclude directories for Doxygen
         get_property(DOXYGEN_INPUT_DIR GLOBAL PROPERTY DOXYGEN_INPUT_DIR)
         get_property(DOXYGEN_EXCLUDE GLOBAL PROPERTY DOXYGEN_EXCLUDE)
-        get_property(DOXYGEN_USE_MDFILE_AS_MAINPAGE GLOBAL PROPERTY DOXYGEN_USE_MDFILE_AS_MAINPAGE)
-    
-        # Add project README.md file as main page
-#        set(DOXYGEN_INPUT_DIR "${DOXYGEN_INPUT_DIR} ${CMAKE_SOURCE_DIR}/README.md")
+
+        # Main page of documentation
+        if(DEFINED MAINPAGE_MDFILE_PATH)
+            set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${MAINPAGE_MDFILE_PATH}")
+        elseif(EXISTS "${CMAKE_SOURCE_DIR}/README.md")
+            set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${CMAKE_SOURCE_DIR}/README.md")
+        endif()
+
+        if(DOXYGEN_USE_MDFILE_AS_MAINPAGE)
+            list(PREPEND DOXYGEN_INPUT_DIR "${DOXYGEN_USE_MDFILE_AS_MAINPAGE}")
+        endif()
 
         # Replace semicolons with spaces for Doxygen compatibility
         string(REPLACE ";" " " DOXYGEN_FILE_PATTERNS "${DOXYGEN_FILE_PATTERNS}")
-        string(REPLACE ";" " " DOXYGEN_INPUT_DIR "${DOXYGEN_INPUT_DIR}")
+
+        # Paths are quoted - they can contain spaces
+        list(TRANSFORM DOXYGEN_INPUT_DIR PREPEND "\"")
+        list(TRANSFORM DOXYGEN_INPUT_DIR APPEND "\"")
+        list(JOIN DOXYGEN_INPUT_DIR " " DOXYGEN_INPUT_DIR)
+        list(TRANSFORM DOXYGEN_EXCLUDE PREPEND "\"")
+        list(TRANSFORM DOXYGEN_EXCLUDE APPEND "\"")
+        list(JOIN DOXYGEN_EXCLUDE " " DOXYGEN_EXCLUDE)
 
         # Print Doxygen configuration details if verbose mode is enabled
         if(CMAKE_VERBOSE_MAKEFILE)
@@ -157,7 +186,7 @@ function(Doxygen_Generate)
         )
     else()
         # Print a message if Doxygen is not found
-        message("Doxygen is required but was not found.")
+        message(WARNING "Doxygen is required but was not found.")
     endif()
 
 endfunction()
@@ -170,10 +199,9 @@ endfunction()
 #------------------------------------------------------------------------------#
 function(Doxygen_AddPath DOXY_FILE_PATH_ARG)
 
-    # Get the current Doxygen input directories
-    get_property(DOXYGEN_INPUT_DIR GLOBAL PROPERTY DOXYGEN_INPUT_DIR)
-    # Add the new path to the input directories
-    set(DOXYGEN_INPUT_DIR "${DOXYGEN_INPUT_DIR} ${DOXY_FILE_PATH_ARG}" CACHE INTERNAL "Doxygen input directories")
+    # Add the new path to the input directories (global property is empty at
+    # the beginning of every configuration, no stale paths remain in cache)
+    set_property(GLOBAL APPEND PROPERTY DOXYGEN_INPUT_DIR "${DOXY_FILE_PATH_ARG}")
 
     # Print the added path if verbose mode is enabled
     if(CMAKE_VERBOSE_MAKEFILE)
@@ -191,10 +219,9 @@ endfunction()
 #------------------------------------------------------------------------------#
 function(Doxygen_AddIgnorePath DOXY_FILE_PATH_ARG)
 
-    # Get the current Doxygen exclude directories
-    get_property(DOXYGEN_EXCLUDE GLOBAL PROPERTY DOXYGEN_EXCLUDE)
-    # Add the new path to the exclude directories
-    set(DOXYGEN_EXCLUDE "${DOXYGEN_EXCLUDE} ${DOXY_FILE_PATH_ARG}" CACHE INTERNAL "Doxygen exclude directories")
+    # Add the new path to the exclude directories (global property is empty at
+    # the beginning of every configuration, no stale paths remain in cache)
+    set_property(GLOBAL APPEND PROPERTY DOXYGEN_EXCLUDE "${DOXY_FILE_PATH_ARG}")
 
     # Print the added path if verbose mode is enabled
     if(CMAKE_VERBOSE_MAKEFILE)
